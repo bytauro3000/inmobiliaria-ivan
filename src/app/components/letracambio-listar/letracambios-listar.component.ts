@@ -1,0 +1,596 @@
+import { Component, OnInit } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
+import { LetrasCambioService } from '../../services/letracambio.service';
+import { LetraCambio } from '../../models/letra-cambio.model';
+import { FormsModule } from '@angular/forms';
+import { ToastrService } from 'ngx-toastr';
+import Swal from 'sweetalert2';
+import { jsPDF } from 'jspdf';
+import { ReporteLetraCambioDTO } from '../../dto/reporteletracambio.dto';
+import { ReporteCronogramaPagosClientesDTO } from '../../dto/reportecronogramapagocli.dto';
+//Importa el módulo y la librería
+import { FontAwesomeModule, FaIconLibrary } from '@fortawesome/angular-fontawesome'; 
+//Importa los iconos específicos
+import { faPrint, faCalendarAlt, faTrash } from '@fortawesome/free-solid-svg-icons';
+@Component({
+  selector: 'app-letracambio-listar',
+  standalone: true,
+  templateUrl: './letracambios-listar.html',
+  styleUrls: ['./letracambios-listar.scss'],
+  imports: [CommonModule, FormsModule, FontAwesomeModule],
+})
+export class LetracambioListarComponent implements OnInit {
+  letras: LetraCambio[] = [];
+  letrasFiltradas: LetraCambio[] = [];
+  paginatedLetras: LetraCambio[] = [];
+
+  terminoBusqueda: string = '';
+
+  idContrato: number = 0;
+  cargando: boolean = false;
+  error: string | null = null;
+
+  // Paginación
+  pageSize: number = 9;
+  currentPage: number = 1;
+  totalPages: number = 0;
+
+  //Define propiedades para usar los iconos en el HTML
+  faPrint = faPrint;
+  faCalendarAlt = faCalendarAlt;
+  faTrash = faTrash;
+
+  // Edición en línea
+  editingLetraId: number | null = null;
+  campoEditando: 'importe' | 'importeLetras' | null = null;
+  valorTemporal: string | number = '';
+
+  constructor(
+    private letrasService: LetrasCambioService,
+    private route: ActivatedRoute,
+    private toastr: ToastrService,
+  //Inyecta la librería de iconos en el constructor
+    library: FaIconLibrary 
+  ) { 
+    //Registra los iconos instalados
+    library.addIcons(faPrint, faCalendarAlt, faTrash);
+  }
+
+  ngOnInit(): void {
+    this.route.paramMap.subscribe(params => {
+      const id = params.get('idContrato');
+      this.idContrato = id ? +id : 0;
+
+      if (this.idContrato > 0) {
+        this.cargarLetras();
+      } else {
+        this.error = 'ID de contrato inválido.';
+      }
+    });
+  }
+
+  cargarLetras(): void {
+    this.cargando = true;
+    this.error = null;
+
+    this.letrasService.listarPorContrato(this.idContrato).subscribe({
+      next: letras => {
+        this.letras = letras;
+        this.letrasFiltradas = [...letras];
+        this.aplicarPaginacion();
+        this.cargando = false;
+      },
+      error: () => {
+        this.error = 'Ocurrió un error al cargar las letras.';
+        this.cargando = false;
+      }
+    });
+  }
+
+  //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> INICIO <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<//
+  imprimirLetras(): void {
+    this.cargando = true;
+
+    // Obtener el reporte de letras del contrato
+    this.letrasService.obtenerReportePorContrato(this.idContrato).subscribe({
+      next: (reportes: ReporteLetraCambioDTO[]) => {
+        const doc = new jsPDF({
+          orientation: 'landscape', // Orientación horizontal
+          unit: 'mm',
+          format: [220, 110],  // Tamaño de página 21 cm de ancho x 11 cm de alto
+        });
+
+        // Establecer la fuente para todo el documento (Times New Roman, negrita, tamaño 12)
+        doc.setFont('times');
+        doc.setFontSize(14);
+
+        const espaciadoVertical = 10;  // Espacio entre las filas de datos
+
+        // Iterar sobre los reportes para mostrarlos en el PDF
+        reportes.forEach((reporte, index) => {
+          // Si no es la primera letra, agregar una nueva página
+          if (index > 0) {
+            doc.addPage();  // Nueva página para cada letra
+          }
+
+          let y = 30;  // Reseteamos la posición Y para cada letra
+
+          // Añadir la información de cada letra en la posición adecuada
+          // Primera fila
+          doc.setFontSize(10);
+          doc.text(reporte.numeroLetra, 55, 25); // Número Letra
+          doc.text(reporte.distritoNombre, 75, 25); // Distrito Letra
+          doc.text(reporte.fechaGiro, 120, 25); // Fecha de Giro
+          doc.text(reporte.fechaVencimiento, 150, 25); // Fecha de Vencimiento
+          // Formatear el importe con separadores de miles y dos decimales
+          const importeFormateado = reporte.importe.toLocaleString('en-US', { style: 'decimal', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          doc.text(`$. ${importeFormateado}`, 180, 25); // Importe con separadores de miles y decimales
+          y += espaciadoVertical;
+
+          // Segunda fila
+          doc.text(reporte.importeLetras, 45, y); // Importe en Letras
+          y += espaciadoVertical;
+
+          // Tercera fila (Nombre completo del cliente 1)
+          if (reporte.cliente1Nombre) {
+            const cliente1Info = reporte.cliente1Apellidos
+              ? reporte.cliente1Nombre + ' ' + reporte.cliente1Apellidos
+              : reporte.cliente1Nombre;
+
+            doc.text(cliente1Info, 49, y); // Cliente 1: Nombres, Apellidos (si existe)
+            y += espaciadoVertical;
+          }
+
+          // Cuarta fila (Nombre2 + Apellidos2 + DNI del Cliente 2)
+          if (reporte.cliente2Nombre) {
+            const cliente2Info = reporte.cliente2Apellidos
+              ? reporte.cliente2Nombre + ' ' + reporte.cliente2Apellidos
+              : reporte.cliente2Nombre;
+
+            doc.text(cliente2Info + ' ' + `DNI/RUC: ${reporte.cliente2NumDocumento}`, 49, y); // Cliente 2: Nombres, Apellidos (si existe) y DNI
+            y += espaciadoVertical;
+          }
+
+          // Quinta fila (DNI del cliente 1)
+          doc.text(reporte.cliente1NumDocumento, 45, y); // DNI Cliente 1
+          y += espaciadoVertical;
+
+          // Sexta fila (Dirección del cliente 1)
+          doc.text(reporte.cliente1Direccion, 45, y); // Dirección Cliente 1
+          y += espaciadoVertical;
+
+          // Séptima fila (Distrito del cliente 1)
+          doc.text(reporte.cliente1Distrito, 45, y); // Distrito Cliente 1
+          y += espaciadoVertical;
+
+          // Espacio adicional entre registros
+          y += espaciadoVertical;
+        });
+
+        // Abrir el PDF directamente en una nueva ventana
+        doc.output('dataurlnewwindow');
+
+        this.cargando = false;
+      },
+      error: () => {
+        this.toastr.error('Ocurrió un error al generar el reporte PDF.', 'Error');
+        this.cargando = false;
+      }
+    });
+  }
+
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> INICIO <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<//
+
+// Nueva función para generar el PDF del cronograma de pagos
+imprimirCronogramaPagos(): void {
+  this.cargando = true;
+
+  this.letrasService.obtenerReporteCronogramaPagosPorContrato(this.idContrato).subscribe({
+    next: (reporte: ReporteCronogramaPagosClientesDTO[]) => {
+      if (!reporte || reporte.length === 0) {
+        this.toastr.info('No hay datos para generar el cronograma de pagos.', 'Sin datos');
+        this.cargando = false;
+        return;
+      }
+
+      const doc = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+      });
+
+      let y = 10;
+      const margin = 15;
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const headerHeight = 30;
+      const tableWidth = 124; // Definir un ancho fijo para la tabla
+
+      // Calcular la posición de la tabla para centrarla
+      const tableStart = y + headerHeight + 25;
+      const tableX = (pageWidth - tableWidth) / 2; // Centrado en la página
+      const rowHeight = 7;
+      let currentPage = 1;
+
+      // **Control de la primera página**: Solo se llama a addHeader en la primera página
+      this.addHeader(doc, reporte[0], currentPage, margin);
+      y = tableStart;
+
+      // **Ajustar el ancho de las columnas de la tabla** (más estrechas)
+      const colWidths = {
+        'N°': 30,  // Reducir el ancho de la columna "N°"
+        'Vencimiento': 60, // Reducir la columna "Vencimiento"
+        'Importe': 40,  // Reducir la columna "Importe"
+      };
+
+      const colStarts = {
+        'N°': tableX,  // Columna "N°" ajustada al centro
+        'Vencimiento': tableX + colWidths['N°'],
+        'Importe': tableX + colWidths['N°'] + colWidths['Vencimiento'],
+      };
+
+      // Dibujar encabezado de la tabla
+      this.drawTableHeader(doc, y, margin, colWidths, colStarts, tableWidth);
+      y += rowHeight;
+      doc.setFont('times', 'normal');
+      
+      let totalImporte = 0; // **Definir e inicializar** la variable `totalImporte`
+
+      reporte.forEach((letra, index) => {
+        // Añadir nueva página si es necesario
+        if (y + rowHeight > doc.internal.pageSize.getHeight() - margin) {
+          doc.addPage();
+          currentPage++;
+          y = margin;
+
+          // Solo añadir el encabezado completo en la primera página
+          if (currentPage === 1) {
+            this.addHeader(doc, reporte[0], currentPage, margin); // Mostrar encabezado en la primera página
+          } else {
+            // Si no es la primera página, dibujamos solo la cabecera de la tabla (sin encabezado completo)
+            this.drawTableHeader(doc, y, margin, colWidths, colStarts, tableWidth);
+          }
+
+          y += rowHeight;
+        }
+        
+        doc.setFont('times', 'normal');
+        // Extraer el número antes del "/"
+        const numeroLetra = letra.numeroLetra.split('/')[0];
+        // Dibujar fila de datos
+        doc.setDrawColor(200, 200, 200); // Usamos el mismo color que las líneas horizontales
+        doc.rect(tableX, y, tableWidth, rowHeight);  // Dibujar la fila en la nueva posición centrada
+
+        // Dibujar los textos de la tabla con separador de miles
+        doc.text(numeroLetra, colStarts['N°'] + colWidths['N°'] / 2, y + 4.5, { align: 'center' });
+        doc.text(letra.fechaVencimiento.toString(), colStarts['Vencimiento'] + colWidths['Vencimiento'] / 2, y + 4.5, { align: 'center' });
+        doc.text(`$ ${letra.importe.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, colStarts['Importe'] + colWidths['Importe'] / 2, y + 4.5, { align: 'center' });
+
+        // Dibujar líneas verticales (separadores) con el mismo color que las líneas horizontales
+        doc.setDrawColor(200, 200, 200); // Color igual a las líneas horizontales
+        doc.line(colStarts['N°'] + colWidths['N°'], y, colStarts['N°'] + colWidths['N°'], y + rowHeight); // Línea vertical después de la columna "N°"
+        doc.line(colStarts['Vencimiento'] + colWidths['Vencimiento'], y, colStarts['Vencimiento'] + colWidths['Vencimiento'], y + rowHeight); // Línea vertical después de la columna "Vencimiento"
+
+        totalImporte += letra.importe; // **Acumulamos el importe para la suma**
+
+        y += rowHeight;
+      });
+
+      // Añadir la fila de "Suma de Importes" al final de la tabla con separador de miles
+      doc.setFont('times', 'bold');
+      doc.text('SUMA DE IMPORTE:', colStarts['N°'] + colWidths['N°'] / 2, y + 4.5, { align: 'center' });
+      doc.text(`$ ${totalImporte.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, colStarts['Importe'] + colWidths['Importe'] / 2, y + 4.5, { align: 'center' });
+      doc.setFont('times', 'normal');
+
+      // >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> INICIO DE LA MODIFICACIÓN <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< //
+      
+     // Recorrer todas las páginas para agregar la paginación correctamente
+      const pageCount = (doc.internal as any).getNumberOfPages();
+      for (let i = 1; i <= pageCount; i++) {
+          doc.setPage(i);
+          doc.setFontSize(8);
+          doc.text(`Página ${i}`, pageWidth - margin, doc.internal.pageSize.getHeight() - 10, { align: 'right' });
+      }
+
+      // >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> FIN DE LA MODIFICACIÓN <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< //
+
+      // Abrir PDF
+      doc.output('dataurlnewwindow');
+      this.cargando = false;
+    },
+    error: (e) => {
+      this.toastr.error('Error al generar el cronograma.', 'Error');
+      this.cargando = false;
+    }
+  });
+}
+
+// Dibuja el encabezado de la tabla
+private drawTableHeader(doc: jsPDF, y: number, margin: number, colWidths: any, colStarts: any, tableWidth: number): void {
+  doc.setFontSize(8);
+  doc.setFont('times', 'bold');
+  doc.setFillColor(200, 200, 200);
+
+  // Dibuja el rectángulo de fondo para toda la cabecera
+  doc.rect(colStarts['N°'], y, tableWidth, 7, 'F');  // Usar el ancho de la tabla centrada
+
+  // Dibuja los textos de la cabecera centrados en sus respectivas columnas
+  doc.text('N° Letra', colStarts['N°'] + colWidths['N°'] / 2, y + 4.5, { align: 'center' });
+  doc.text('Vencimiento', colStarts['Vencimiento'] + colWidths['Vencimiento'] / 2, y + 4.5, { align: 'center' });
+  doc.text('Importe', colStarts['Importe'] + colWidths['Importe'] / 2, y + 4.5, { align: 'center' });
+
+  // Dibujar líneas verticales (separadores de las cabeceras) con el mismo color que las líneas horizontales
+  doc.setDrawColor(200, 200, 200); // Color igual a las líneas horizontales
+  doc.line(colStarts['N°'] + colWidths['N°'], y, colStarts['N°'] + colWidths['N°'], y + 7); // Línea vertical después de la columna "N°"
+  doc.line(colStarts['Vencimiento'] + colWidths['Vencimiento'], y, colStarts['Vencimiento'] + colWidths['Vencimiento'], y + 7); // Línea vertical después de la columna "Vencimiento"
+}
+
+// La función 'addHeader' debe ir aquí, dentro de la clase, como un método privado.
+private addHeader(doc: jsPDF, data: ReporteCronogramaPagosClientesDTO, page: number, margin: number): void {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  let y = 15;
+
+  // Título y fecha
+  doc.setFontSize(14);
+  doc.setFont('times', 'bold');
+  doc.text('CRONOGRAMA DE PAGOS', pageWidth / 2, y, { align: 'center' });
+  doc.setFontSize(10);
+  doc.setFont('times', 'normal');
+  doc.text(`Fecha de Emisión: ${new Date().toLocaleDateString()}`, pageWidth - margin, y, { align: 'right' });
+
+  y += 10;
+  doc.setFontSize(10);
+  doc.text(`Proyecto: ${data.programaNombre}`, margin, y);
+  doc.text(`Vendedor: ${data.vendedorNombre} ${data.vendedorApellidos}`, 130, y);
+
+  // Información del cliente
+  y += 5;
+  doc.setFont('times', 'bold');
+  doc.text('Datos del Cliente', margin, y);
+  doc.setFont('times', 'normal');
+  doc.text(`Nombre 1: ${data.cliente1Nombre} ${data.cliente1Apellidos ?? ''}`, margin, y + 5);
+  doc.text(`DNI: ${data.cliente1NumDocumento}`, 130, y + 5);
+  doc.text(`Dirección: ${data.cliente1Direccion}`, margin, y + 15);
+  doc.text(`Distrito: ${data.cliente1Distrito}`, 130, y + 15);
+  doc.text(`Teléfono: ${data.cliente1Telefono} - Celular: ${data.cliente1Celular}`, 130, y);
+  
+  doc.setFont('times', 'normal');
+  doc.text(`Nombre 2: ${data.cliente2Nombre ?? ''} ${data.cliente2Apellidos ?? ''}`, margin, y + 10);
+  doc.text(`DNI: ${data.cliente2NumDocumento ?? ''}`, 130, y + 10);
+
+  // Información del lote
+  y += 20;
+  doc.setFont('times', 'bold');
+  doc.text('Datos del Lote', margin, y);
+  doc.setFont('times', 'normal');
+
+  doc.text(`Lote 1: Manzana ${data.lote1Manzana ?? ''}, Lote ${data.lote1NumeroLote ?? ''} - Área: ${data.lote1Area ?? ''} m²`, margin, y + 5);
+  // Lote 2: Si hay datos, mostrar Lote 2, si no mostrar vacío
+  if (data.lote2Manzana && data.lote2NumeroLote && data.lote2Area) {
+    doc.text(
+      `Lote 2: Manzana ${data.lote2Manzana}, Lote ${data.lote2NumeroLote} - Área: ${data.lote2Area} m²`,
+      margin,
+      y + 10
+    );
+  } else {
+    // Si Lote 2 no tiene datos, mostrar solo "Lote 2:" vacío
+    doc.text('Lote 2: ', margin, y + 10);
+  }
+  doc.text(`N° de Letras:${data.cantidadLetras}`, 90, y + 5);
+  doc.setFont('times', 'bold');
+  doc.text(`Inicial: $. ${data.inicial?.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 130, y + 5);
+
+  doc.text(`Monto Total: $. ${data.montoTotal?.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 83, y + 10);
+  doc.text(`Saldo: $. ${data.saldo?.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 130, y + 10);
+
+
+  // **Eliminado el if(page === 1) para que no se imprima aquí, ya que se hará en un bucle al final**
+}
+
+
+  //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> FIN <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<//
+  filtrarLetras(): void {
+    const termino = this.terminoBusqueda.trim().toLowerCase();
+
+    if (!termino) {
+      this.letrasFiltradas = [...this.letras];
+    } else {
+      this.letrasFiltradas = this.letras.filter(letra => {
+        const parteAntesDeSlash = letra.numeroLetra?.split('/')[0].toLowerCase();
+        return parteAntesDeSlash === termino;
+      });
+    }
+
+    this.currentPage = 1;
+    this.aplicarPaginacion();
+  }
+
+  aplicarPaginacion(): void {
+    this.totalPages = Math.ceil(this.letrasFiltradas.length / this.pageSize);
+    const start = (this.currentPage - 1) * this.pageSize;
+    const end = start + this.pageSize;
+    this.paginatedLetras = this.letrasFiltradas.slice(start, end);
+  }
+
+  previousPage(): void {
+    if (this.currentPage > 1) {
+      this.currentPage--;
+      this.aplicarPaginacion();
+    }
+  }
+
+  nextPage(): void {
+    if (this.currentPage < this.totalPages) {
+      this.currentPage++;
+      this.aplicarPaginacion();
+    }
+  }
+
+  goToPage(page: number): void {
+    if (page >= 1 && page <= this.totalPages) {
+      this.currentPage = page;
+      this.aplicarPaginacion();
+    }
+  }
+
+  getPagesArray(): number[] {
+    return Array.from({ length: this.totalPages }, (_, i) => i + 1);
+  }
+
+  eliminarLetras(): void {
+    Swal.fire({
+      title: '¿Estás seguro?',
+      text: '¡No podrás revertir esto!',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#3085d6',
+      cancelButtonColor: '#d33',
+      confirmButtonText: 'Sí, eliminar',
+      cancelButtonText: 'Cancelar'
+    }).then(result => {
+      if (result.isConfirmed) {
+        this.cargando = true;
+        this.error = null;
+
+        this.letrasService.eliminarPorContrato(this.idContrato).subscribe({
+          next: () => {
+            this.toastr.success('Letras eliminadas correctamente.', '¡Éxito!');
+            this.letras = [];
+            this.letrasFiltradas = [];
+            this.paginatedLetras = [];
+            this.cargando = false;
+          },
+          error: () => {
+            this.toastr.error('Error al eliminar las letras.', 'Error');
+            this.cargando = false;
+          }
+        });
+      }
+    });
+  }
+
+  // ------------------------------------------------
+  // Convierte número a letras con moneda en dólares americanos
+  // ------------------------------------------------
+  convertirNumeroALetras(valor: number): string {
+    if (isNaN(valor) || valor === 0) return 'CERO CON 00/100 DÓLARES AMERICANOS';
+
+    // Separar la parte entera y decimal
+    const partes = valor.toFixed(2).split('.');
+    const entero = parseInt(partes[0], 10);
+    const decimal = partes[1]; // ya es string con dos dígitos
+
+    let letras = this.numeroALetras(entero).toUpperCase();
+
+    // Siempre agregamos la parte decimal con el formato CON XX/100
+    letras += ` CON ${decimal}/100 DÓLARES AMERICANOS`;
+
+    return letras;
+  }
+
+  // ------------------------------------------------
+  // Función privada para convertir número entero a letras
+  // ------------------------------------------------
+  private numeroALetras(num: number): string {
+    const unidades = ["", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve"];
+    const especiales = ["diez", "once", "doce", "trece", "catorce", "quince"];
+    const decenas = ["", "", "veinte", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"];
+    const centenas = ["", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos"];
+
+    if (num === 0) return "cero";
+    if (num === 100) return "cien";
+
+    let letras = "";
+
+    if (num >= 1000000) {
+      const millones = Math.floor(num / 1000000);
+      letras += (millones === 1 ? "un millón" : this.numeroALetras(millones) + " millones");
+      num %= 1000000;
+      if (num > 0) letras += " ";
+    }
+
+    if (num >= 1000) {
+      const miles = Math.floor(num / 1000);
+      if (miles === 1) {
+        letras += "mil";
+      } else {
+        letras += this.numeroALetras(miles) + " mil";
+      }
+      num %= 1000;
+      if (num > 0) letras += " ";
+    }
+
+    if (num >= 100) {
+      const c = Math.floor(num / 100);
+      letras += centenas[c];
+      num %= 100;
+      if (num > 0) letras += " ";
+    }
+
+    if (num >= 10 && num <= 15) {
+      letras += especiales[num - 10];
+    } else if (num < 10) {
+      letras += unidades[num];
+    } else {
+      const d = Math.floor(num / 10);
+      const u = num % 10;
+      if (d === 2 && u > 0) {
+        letras += "veinti" + unidades[u];
+      } else {
+        letras += decenas[d];
+        if (u > 0) letras += " y " + unidades[u];
+      }
+    }
+
+    return letras.trim();
+  }
+
+  // ------------------------------
+  // Métodos para edición en línea
+  // ------------------------------
+
+  iniciarEdicion(letra: LetraCambio, campo: 'importe' | 'importeLetras'): void {
+    this.editingLetraId = letra.idLetra;
+    this.campoEditando = campo;
+    this.valorTemporal = letra[campo] ?? '';
+  }
+
+  onImporteInput(letra: LetraCambio, valor: string): void {
+    const numero = Number(valor);
+    if (!isNaN(numero)) {
+      this.valorTemporal = numero;
+      letra.importe = numero;
+      letra.importeLetras = this.convertirNumeroALetras(numero);
+    } else {
+      this.valorTemporal = valor;
+      letra.importeLetras = '';
+    }
+  }
+
+  guardarEdicion(letra: LetraCambio): void {
+    if (!this.campoEditando || this.editingLetraId === null) return;
+
+    if (this.campoEditando === 'importe') {
+      letra.importe = Number(this.valorTemporal);
+      letra.importeLetras = this.convertirNumeroALetras(letra.importe);
+    }
+
+    this.letrasService.actualizarLetra(letra.idLetra, letra).subscribe({
+      next: () => {
+        this.toastr.success('Letra actualizada correctamente.', 'Éxito');
+      },
+      error: () => {
+        this.toastr.error('Error al actualizar la letra.', 'Error');
+      },
+      complete: () => {
+        this.cancelarEdicion();
+      }
+    });
+  }
+
+  cancelarEdicion(): void {
+    this.editingLetraId = null;
+    this.campoEditando = null;
+    this.valorTemporal = '';
+  }
+}
